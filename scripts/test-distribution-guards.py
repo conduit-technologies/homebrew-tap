@@ -139,13 +139,19 @@ class DistributionGuardTests(unittest.TestCase):
                     module.verify_native_sparkle(architecture, path, run, lambda: 0)
                 self.assertEqual(calls, [])
 
-    def test_production_guard_uses_the_real_default_probe(self):
+    def test_production_default_probe_rejects_rosetta_and_probe_errors_before_lipo(self):
         with tempfile.TemporaryDirectory() as temporary:
             tool = self.native_fixture(temporary)
-            run, _ = self.fake_commands()
-            with patch.object(module, "probe_translation", return_value=0) as probe:
-                module.verify_native_sparkle("arm64", tool, run)
-                probe.assert_called_once_with()
+            for architecture in ["arm64", "x86_64"]:
+                for failure in ["translated", "probe-error"]:
+                    with self.subTest(architecture=architecture, failure=failure):
+                        run, calls = self.fake_commands()
+                        probe_result = {"return_value": 1} if failure == "translated" else {
+                            "side_effect": OSError(errno.EPERM, "injected probe error")}
+                        with patch.object(module, "probe_translation", **probe_result):
+                            with self.assertRaises(ValueError):
+                                module.verify_native_sparkle(architecture, tool, run)
+                        self.assertEqual(calls, [])
 
     def test_ctypes_probe_preserves_errno_and_rejects_invalid_value_size(self):
         class FakeSysctl:
