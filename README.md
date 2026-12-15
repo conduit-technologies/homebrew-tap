@@ -108,16 +108,16 @@ The updater rejects mutable download aliases, foreign hosts and expiring builds.
 Sparkle livecheck provides release discovery. No credentials or signing keys are
 needed in this tap.
 
-Draft PRs run only deterministic preflight after a maintainer pins their exact
-same-repository head with the dedicated `HOMEBREW_TAP_APPROVED_HEAD` variable.
-Native Intel installation and cross-version qualification are explicit manual
-workflow inputs, with the target version and source SHA supplied together.
-They never run merely because a draft was opened or a desktop candidate exists.
-The default older release is 1.2.0.68; the target has no default. Qualification
-uses isolated application and Brew trust directories and never opens a customer
-database. Apple Silicon qualification uses the approved isolated local QA Mac.
-Results are retained for at least seven days and remain separate from signed
-candidate release qualification.
+This public tap has no PR-triggered jobs or persistent self-hosted runner path.
+Run deterministic checks locally before publishing a draft PR; its existence
+does not claim native qualification. The only CI compute is explicitly dispatched
+native hosted Intel installation and cross-version qualification, with the target
+version and exact workflow source SHA supplied together. The default older
+release is 1.2.0.68; the target has no default. Qualification uses isolated
+application and Brew trust directories and never opens a customer database.
+Apple Silicon qualification is operator-run in the approved isolated local QA
+environment, outside this public repository's workflow admission. Retain results
+for at least seven days separately from signed candidate release qualification.
 
 See [Homebrew publication and official registration](docs/homebrew-publication.md)
 for the post-publication handoff, official cask staging and guarded tap migration.

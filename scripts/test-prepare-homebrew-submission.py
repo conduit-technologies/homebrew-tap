@@ -3,6 +3,7 @@ import importlib.util
 import io
 import json
 from pathlib import Path
+import re
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -11,9 +12,37 @@ from urllib.request import Request
 spec = importlib.util.spec_from_file_location("prepare_submission", Path(__file__).with_name("prepare-homebrew-submission.py"))
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
+SOURCE_CASK = module.ROOT / "Casks/maccurrent.rb"
+
+
+def frozen_fixture_root(parent, source_cask):
+    # Retain the full current definition and its safeguards, but freeze release
+    # authority so mocked .104 manifests never compare with real release bytes.
+    cask, versions = re.subn(r'^  version "[^\"]+"$', '  version "1.2.0.68"', source_cask, flags=re.M)
+    cask, checksums = re.subn(r'^  sha256 "[^\"]+"$', '  sha256 "' + "b" * 64 + '"', cask, flags=re.M)
+    if versions != 1 or checksums != 1:
+        raise AssertionError("The full fixture needs one version and checksum")
+    root = (Path(parent) / "fixture-tap").resolve()
+    path = root / "Casks/maccurrent.rb"
+    path.parent.mkdir(parents=True)
+    path.write_text(cask)
+    return root
 
 
 class SubmissionTests(unittest.TestCase):
+    def setUp(self):
+        self.source_cask = SOURCE_CASK.read_bytes()
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        fixture = frozen_fixture_root(temporary.name, self.source_cask.decode())
+        root_patch = patch.object(module, "ROOT", fixture)
+        root_patch.start()
+        self.addCleanup(root_patch.stop)
+        public_patch = patch.object(module, "open_public", side_effect=AssertionError("Tests must mock network access"))
+        public_patch.start()
+        self.addCleanup(public_patch.stop)
+        self.addCleanup(lambda: self.assertEqual(SOURCE_CASK.read_bytes(), self.source_cask))
+
     def manifest(self):
         return {"channel": "direct", "version": "1.2.0.104", "betaExpiresAt": None,
                 "artifacts": {"dmg": {"url": "https://downloads.maccurrent.com/releases/direct/1.2.0.104/macCurrent-1.2.0.104.dmg", "sha256": "a" * 64}}}
@@ -50,6 +79,23 @@ class SubmissionTests(unittest.TestCase):
             self.assertFalse((output / "tap_migrations.json").exists())
             self.assertFalse(plan["submitted"])
         self.assertEqual((module.ROOT / "Casks/maccurrent.rb").read_bytes(), original)
+
+    def test_staging_fixture_is_independent_of_current_or_later_source_releases(self):
+        for source_version in ["1.2.0.104", "1.2.0.105"]:
+            with self.subTest(source_version=source_version), tempfile.TemporaryDirectory() as temporary:
+                source_checkout = Path(temporary) / "source-tap"
+                source_path = source_checkout / "Casks/maccurrent.rb"
+                source_path.parent.mkdir(parents=True)
+                source_cask = re.sub(r'^  version "[^\"]+"$', f'  version "{source_version}"', self.source_cask.decode(), flags=re.M)
+                source_cask = re.sub(r'^  sha256 "[^\"]+"$', '  sha256 "' + "c" * 64 + '"', source_cask, flags=re.M)
+                source_path.write_text(source_cask)
+                original = source_path.read_bytes()
+                fixture = frozen_fixture_root(Path(temporary) / "execution", source_path.read_text())
+                with patch.object(module, "ROOT", fixture), patch.object(module, "fetch_json", return_value=self.manifest()), patch.object(module, "hash_public_artifact", return_value=("a" * 64, 123)):
+                    output = Path(temporary) / "staged"
+                    module.prepare(self.manifest(), "1.2.0.104", output)
+                    self.assertIn('version "1.2.0.104"', (output / "Casks/m/maccurrent.rb").read_text())
+                self.assertEqual(source_path.read_bytes(), original)
 
     def test_migration_is_prepared_only_for_the_matching_live_official_cask(self):
         with tempfile.TemporaryDirectory() as temporary, patch.object(module, "fetch_json", side_effect=[self.manifest(), self.manifest(), self.official()]), patch.object(module, "hash_public_artifact", return_value=("a" * 64, 123)):

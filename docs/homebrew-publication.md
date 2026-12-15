@@ -27,6 +27,16 @@ an existing version fail. This helper trusts its caller's retained publication
 verification. It updates metadata only and never rebuilds or uploads binaries.
 Keep `release.json` and staging output outside Git. The desktop listener's tap PR
 must remain draft until the exact-source cask checks and lifecycle proof pass.
+The paired listener is implemented in the private app repository: the
+[post-publication workflow](https://github.com/conduit-technologies/macCurrent/blob/codex/homebrew-release-metadata/.github/workflows/homebrew-release-metadata.yml),
+[post-publication controller](https://github.com/conduit-technologies/macCurrent/blob/codex/homebrew-release-metadata/scripts/release/homebrew-release-metadata.mjs),
+[public-byte verifier](https://github.com/conduit-technologies/macCurrent/blob/codex/homebrew-release-metadata/scripts/release/homebrew-publication.mjs),
+[draft tap PR writer](https://github.com/conduit-technologies/macCurrent/blob/codex/homebrew-release-metadata/scripts/release/homebrew-tap-pr.mjs)
+and [release runbook](https://github.com/conduit-technologies/macCurrent/blob/codex/homebrew-release-metadata/docs/release/homebrew-distribution.md).
+This paired implementation is prepared on `codex/homebrew-release-metadata`
+(initial commit `248c87230009e4a84eba5b04500e7ac3019d280d`, manual review fixes pending).
+Paired source PR: pending creation; record its final reviewed head and PR link
+before activation. This tap does not duplicate that cross-repository listener.
 A Homebrew failure is retried separately; it does not restart desktop publication.
 
 ## Stage the official submission
@@ -61,22 +71,32 @@ evidence field with actual public .104 results before submitting for review.
 
 ## Validation and cost controls
 
-The tap workflow's local preflight requires trusted main or a maintainer-pinned
-exact same-repository source using **`HOMEBREW_TAP_APPROVED_HEAD`**. Leave the
-variable unset until a reviewed source is explicitly admitted. It is separate
-from the app's shared `MACCURRENT_LOCAL_PR_HEAD`; do not change that app pin.
-Fork PRs cannot enter the persistent local runner. A skipped/unadmitted preflight
-is unvalidated, not permission to merge or claim native qualification.
+The public tap workflow has no PR event and no persistent/self-hosted runner
+path. A YAML condition inside a public PR cannot establish runner trust because
+the PR can rewrite that same condition. Do not grant this repository access to
+shared local runners or borrow the app's approval pin. Deterministic checks are
+operator-run locally before opening a draft PR:
 
-Draft PR preflight runs deterministic Python metadata/staging tests, Ruby syntax
-and workflow lint on the approved non-GUI local runner. Native hosted Intel work
-is manual-only: supply the workflow's exact `approved_sha`, the public
-`target_version`, and `native_intel=true`. A non-main source additionally requires
-the dedicated exact-head variable. `qualify_distribution=true` also requires
-`native_intel=true`; it runs real Brew/Sparkle/adoption phases with explicit
-`older_version` (default 1.2.0.68) and required target. Xcode is selected from
-`/Applications/Xcode.app`. Do not raise paid-overage budgets or automatically
-retry hosted jobs. Exhausted allowance leaves qualification pending.
+```sh
+PYTHONDONTWRITEBYTECODE=1 python3 scripts/test-update-maccurrent-cask.py
+PYTHONDONTWRITEBYTECODE=1 python3 scripts/test-prepare-homebrew-submission.py
+PYTHONDONTWRITEBYTECODE=1 python3 scripts/test-workflow-policy.py
+ruby -c Casks/maccurrent.rb
+actionlint -color .github/workflows/maccurrent-cask-pilot.yml
+```
+
+The only workflow compute is explicit manual native hosted Intel qualification:
+supply the exact `approved_sha`, public `target_version`, and `native_intel=true`.
+The first job checks the SHA before checkout and runs these static checks before
+installation. `qualify_distribution=true` adds real Brew/Sparkle/adoption phases
+and depends on successful native validation, with explicit `older_version`
+(default 1.2.0.68) and required target. Xcode is selected from
+`/Applications/Xcode.app`. The explicit disposable native job checks for
+`actionlint` and installs it with Homebrew only when absent. This adds no
+persistent-runner installation path. Do not raise paid-overage budgets or
+automatically retry hosted jobs. Exhausted
+allowance leaves qualification pending. A draft with no workflow run remains
+unvalidated until the operator records actual checks and native proof.
 
 On isolated native Apple Silicon and Intel environments, qualify Brew .68-to-.104
 and Sparkle .74-to-.104. The current helper uses one baseline for every route, so

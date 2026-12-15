@@ -1,4 +1,5 @@
 import importlib.util
+import json
 from pathlib import Path
 import subprocess
 import sys
@@ -63,19 +64,46 @@ class ManifestTests(unittest.TestCase):
             with self.subTest(cask=cask), self.assertRaises(ValueError):
                 module.update(self.manifest(), cask, "1.2.0.104")
 
-    def test_check_cli_cannot_write_a_new_version(self):
-        script = Path(module.__file__)
-        cask_path = script.parents[1] / "Casks/maccurrent.rb"
-        original = cask_path.read_bytes()
+    def check_cli_in_frozen_fixture(self, source_script):
+        # The script derives its cask path from __file__. Run a copied script in
+        # a frozen checkout so future real releases never become test inputs.
         with tempfile.TemporaryDirectory() as temporary:
-            import json
-            manifest_path = Path(temporary) / "manifest.json"
+            fixture = Path(temporary)
+            script = fixture / "scripts/update-maccurrent-cask.py"
+            script.parent.mkdir()
+            script.write_bytes(source_script.read_bytes())
+            cask_path = fixture / "Casks/maccurrent.rb"
+            cask_path.parent.mkdir()
+            cask_path.write_text(self.cask())
+            original = cask_path.read_bytes()
+            manifest_path = fixture / "manifest.json"
             manifest_path.write_text(json.dumps(self.manifest()))
             result = subprocess.run([sys.executable, str(script), str(manifest_path), "--expected-version", "1.2.0.104", "--check"],
                                     capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertIn('"written": false', result.stdout)
-        self.assertEqual(cask_path.read_bytes(), original)
+            self.assertEqual(json.loads(result.stdout), {"version": "1.2.0.104", "changed": True, "written": False})
+            self.assertEqual(cask_path.read_bytes(), original)
+
+    def test_check_cli_cannot_write_a_new_version(self):
+        source_script = Path(module.__file__)
+        source_cask = source_script.parents[1] / "Casks/maccurrent.rb"
+        original = source_cask.read_bytes()
+        self.check_cli_in_frozen_fixture(source_script)
+        self.assertEqual(source_cask.read_bytes(), original)
+
+    def test_check_cli_fixture_is_independent_of_current_or_later_source_releases(self):
+        for source_version in ["1.2.0.104", "1.2.0.105"]:
+            with self.subTest(source_version=source_version), tempfile.TemporaryDirectory() as temporary:
+                source_checkout = Path(temporary)
+                source_script = source_checkout / "scripts/update-maccurrent-cask.py"
+                source_script.parent.mkdir()
+                source_script.write_bytes(Path(module.__file__).read_bytes())
+                source_cask = source_checkout / "Casks/maccurrent.rb"
+                source_cask.parent.mkdir()
+                source_cask.write_text(self.cask(source_version, "c" * 64))
+                original = source_cask.read_bytes()
+                self.check_cli_in_frozen_fixture(source_script)
+                self.assertEqual(source_cask.read_bytes(), original)
 
 
 if __name__ == "__main__":

@@ -1,12 +1,9 @@
 name: macCurrent cask pilot
 on:
-  pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
-    paths: ['Casks/maccurrent.rb', 'tap_migrations.json', 'scripts/**', 'docs/homebrew-publication.md', '.github/workflows/maccurrent-cask-pilot.yml']
   workflow_dispatch:
     inputs:
       approved_sha:
-        description: 'Exact workflow source SHA; main or dedicated maintainer pin is also required'
+        description: 'Exact workflow source SHA; checked before source checkout'
         type: string
         required: true
       target_version:
@@ -29,52 +26,10 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: maccurrent-cask-${{ github.event.pull_request.number || github.ref }}
+  group: maccurrent-cask-${{ github.ref }}
   cancel-in-progress: false
 jobs:
-  preflight:
-    if: >-
-      (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && vars.HOMEBREW_TAP_APPROVED_HEAD == github.event.pull_request.head.sha) ||
-      (github.event_name == 'workflow_dispatch' && inputs.approved_sha == github.sha && (github.ref == 'refs/heads/main' || vars.HOMEBREW_TAP_APPROVED_HEAD == github.sha))
-    runs-on: [self-hosted, macOS, ARM64, maccurrent-homebrew]
-    timeout-minutes: 5
-    env:
-      PYTHONDONTWRITEBYTECODE: '1'
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
-          persist-credentials: false
-      - name: Validate deterministic metadata and staging safeguards
-        run: |
-          python3 scripts/test-update-maccurrent-cask.py
-          python3 scripts/test-prepare-homebrew-submission.py
-          ruby -c Casks/maccurrent.rb
-          actionlint -color .github/workflows/maccurrent-cask-pilot.yml
-      - name: Validate explicit qualification inputs
-        if: github.event_name == 'workflow_dispatch'
-        env:
-          APPROVED_SHA: ${{ inputs.approved_sha }}
-          TARGET_VERSION: ${{ inputs.target_version }}
-          OLDER_VERSION: ${{ inputs.older_version }}
-          NATIVE_INTEL: ${{ inputs.native_intel }}
-          QUALIFY_DISTRIBUTION: ${{ inputs.qualify_distribution }}
-        run: |
-          python3 - <<'PYTHON'
-          import os, re
-          from pathlib import Path
-          assert re.fullmatch(r'[a-f0-9]{40}', os.environ['APPROVED_SHA']), 'An exact source SHA is required'
-          assert os.environ['APPROVED_SHA'] == os.environ['GITHUB_SHA'], 'The workflow source changed'
-          for key in ['TARGET_VERSION', 'OLDER_VERSION']:
-              assert re.fullmatch(r'[0-9]+(?:\.[0-9]+){2,3}', os.environ[key]), 'An explicit numeric release version is required'
-          assert os.environ['QUALIFY_DISTRIBUTION'] != 'true' or os.environ['NATIVE_INTEL'] == 'true', 'Distribution qualification requires native_intel'
-          if os.environ['NATIVE_INTEL'] == 'true':
-              cask = Path('Casks/maccurrent.rb').read_text()
-              assert re.search(r'^  version "' + re.escape(os.environ['TARGET_VERSION']) + r'"$', cask, re.M), 'Cask must match the explicit public target'
-          PYTHON
-
   intel:
-    needs: preflight
     if: github.event_name == 'workflow_dispatch' && inputs.native_intel == true
     runs-on: macos-15-intel
     timeout-minutes: 20
@@ -84,10 +39,45 @@ jobs:
       HOMEBREW_NO_ANALYTICS: '1'
       HOMEBREW_NO_INSTALL_CLEANUP: '1'
     steps:
+      - name: Require the explicitly reviewed source and release inputs
+        env:
+          APPROVED_SHA: ${{ inputs.approved_sha }}
+          TARGET_VERSION: ${{ inputs.target_version }}
+          OLDER_VERSION: ${{ inputs.older_version }}
+          QUALIFY_DISTRIBUTION: ${{ inputs.qualify_distribution }}
+          NATIVE_INTEL: ${{ inputs.native_intel }}
+        run: |
+          python3 - <<'PYTHON'
+          import os, re
+          assert re.fullmatch(r'[a-f0-9]{40}', os.environ['APPROVED_SHA']), 'An exact source SHA is required'
+          assert os.environ['APPROVED_SHA'] == os.environ['GITHUB_SHA'], 'The workflow source changed'
+          for key in ['TARGET_VERSION', 'OLDER_VERSION']:
+              assert re.fullmatch(r'[0-9]+(?:\.[0-9]+){2,3}', os.environ[key]), 'An explicit numeric release version is required'
+          assert os.environ['QUALIFY_DISTRIBUTION'] != 'true' or os.environ['NATIVE_INTEL'] == 'true', 'Distribution qualification requires native_intel'
+          PYTHON
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
+      - name: Ensure workflow lint tooling on the disposable native runner
+        run: |
+          if ! command -v actionlint >/dev/null 2>&1; then
+            brew install actionlint
+          fi
+      - name: Run deterministic checks before native qualification
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: |
+          python3 scripts/test-update-maccurrent-cask.py
+          python3 scripts/test-prepare-homebrew-submission.py
+          python3 scripts/test-workflow-policy.py
+          ruby -c Casks/maccurrent.rb
+          actionlint -color .github/workflows/maccurrent-cask-pilot.yml
+          python3 - <<'PYTHON'
+          import os, re
+          from pathlib import Path
+          assert re.search(r'^  version "' + re.escape(os.environ['TARGET_VERSION']) + r'"$', Path('Casks/maccurrent.rb').read_text(), re.M), 'Cask must match the explicit public target'
+          PYTHON
       - name: Require native Intel macOS 15
         run: |
           test "$(uname -m)" = x86_64
@@ -124,7 +114,7 @@ jobs:
           retention-days: 7
 
   distribution:
-    needs: [preflight, intel]
+    needs: intel
     if: github.event_name == 'workflow_dispatch' && inputs.qualify_distribution == true
     runs-on: macos-15-intel
     timeout-minutes: 30
