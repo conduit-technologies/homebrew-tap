@@ -11,16 +11,22 @@ parser.add_argument('--brew', required=True)
 parser.add_argument('--sparkle', required=True)
 parser.add_argument('--preferences-helper', required=True)
 parser.add_argument('--output', required=True)
-parser.add_argument('--older-version', default='1.2.0.65')
-parser.add_argument('--target-version', default='1.2.0.68')
+parser.add_argument('--older-version', default='1.2.0.68')
+parser.add_argument('--target-version', required=True)
 args = parser.parse_args()
+for value in [args.older_version, args.target_version]:
+    if not re.fullmatch(r'[0-9]+(?:\.[0-9]+){2,3}', value):
+        parser.error('Qualification versions must be explicit numeric releases')
+parts = lambda value: tuple(int(p) for p in value.split('.')) + (0,) * (4 - len(value.split('.')))
+if parts(args.older_version) >= parts(args.target_version):
+    parser.error('The older release must precede the explicit target')
 root = pathlib.Path(args.output).resolve()
 root.mkdir(parents=True, exist_ok=False)
 appdir = root / 'Applications'; appdir.mkdir()
 app = appdir / 'macCurrent.app'
 env = dict(os.environ, HOMEBREW_NO_AUTO_UPDATE='1', HOMEBREW_NO_ANALYTICS='1', HOMEBREW_NO_INSTALL_CLEANUP='1', HOMEBREW_NO_ENV_HINTS='1', XDG_CONFIG_HOME=str(root/'private-homebrew-config'))
 token = 'conduit-technologies/tap/maccurrent'
-evidence = {'architecture': platform.machine(), 'osVersion': platform.mac_ver()[0], 'phases': [], 'result': 'failed'}
+evidence = {'architecture': platform.machine(), 'osVersion': platform.mac_ver()[0], 'sourceSHA': os.environ.get('GITHUB_SHA'), 'olderVersion': args.older_version, 'targetVersion': args.target_version, 'phases': [], 'result': 'failed'}
 
 def run(argv, check=True, timeout=600):
     result = subprocess.run(list(map(str,argv)), env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout)
