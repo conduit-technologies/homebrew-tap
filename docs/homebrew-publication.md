@@ -14,30 +14,56 @@ The current tap cask remains at its existing published version until a verified
 public desktop release supplies the real immutable DMG and checksum.
 
 Only after the official desktop workflow has accepted and publicly verified
-1.2.0.104, pass its retained public manifest to the updater:
+1.2.0.104, use its retained public manifest. Require the trusted main release
+source and producing-run ownership evidence, accepted signed candidate proof,
+and matching immutable public artifact URL/checksum. The cask update does not
+replace any desktop release or signed-update publication gate.
+
+In a clean isolated tap checkout on `codex/maccurrent-cask-1.2.0.104`, save the
+verified version-specific manifest outside Git, then run:
 
 ```sh
-python3 scripts/update-maccurrent-cask.py release.json --expected-version 1.2.0.104 --check
-python3 scripts/update-maccurrent-cask.py release.json --expected-version 1.2.0.104
+python3 scripts/update-maccurrent-cask.py /private/tmp/maccurrent-1.2.0.104-release.json --expected-version 1.2.0.104 --check
+python3 scripts/update-maccurrent-cask.py /private/tmp/maccurrent-1.2.0.104-release.json --expected-version 1.2.0.104
 ```
 
 The required expected version prevents a delayed task from silently following a
 later `latest.json`. Exact repeats are no-ops; downgrades and changed bytes under
 an existing version fail. This helper trusts its caller's retained publication
 verification. It updates metadata only and never rebuilds or uploads binaries.
-Keep `release.json` and staging output outside Git. The desktop listener's tap PR
-must remain draft until the exact-source cask checks and lifecycle proof pass.
-The paired listener is implemented in the private app repository: the
-[post-publication workflow](https://github.com/conduit-technologies/macCurrent/blob/codex/homebrew-release-metadata/.github/workflows/homebrew-release-metadata.yml),
-[post-publication controller](https://github.com/conduit-technologies/macCurrent/blob/codex/homebrew-release-metadata/scripts/release/homebrew-release-metadata.mjs),
-[public-byte verifier](https://github.com/conduit-technologies/macCurrent/blob/codex/homebrew-release-metadata/scripts/release/homebrew-publication.mjs),
-[draft tap PR writer](https://github.com/conduit-technologies/macCurrent/blob/codex/homebrew-release-metadata/scripts/release/homebrew-tap-pr.mjs)
-and [release runbook](https://github.com/conduit-technologies/macCurrent/blob/codex/homebrew-release-metadata/docs/release/homebrew-distribution.md).
-This paired implementation is prepared on `codex/homebrew-release-metadata`
-(initial commit `248c87230009e4a84eba5b04500e7ac3019d280d`, manual review fixes pending).
-Paired source PR: pending creation; record its final reviewed head and PR link
-before activation. This tap does not duplicate that cross-repository listener.
-A Homebrew failure is retried separately; it does not restart desktop publication.
+Keep the manifest and staging output outside Git.
+
+Use the existing authenticated GitHub CLI session through `npx -y gh-axi` for the
+manual handoff. Inspect its current command guidance, check for an existing
+version PR, run the deterministic checks below, and review the version/checksum
+diff. Commit only the cask metadata on this branch, then push and open a draft:
+
+```sh
+npx -y gh-axi
+npx -y gh-axi pr list --repo conduit-technologies/homebrew-tap --state all --head codex/maccurrent-cask-1.2.0.104
+git add Casks/maccurrent.rb
+git commit -m 'chore(cask): update macCurrent to 1.2.0.104'
+git push -u origin HEAD
+npx -y gh-axi pr create --repo conduit-technologies/homebrew-tap \
+  --base main --head codex/maccurrent-cask-1.2.0.104 --draft \
+  --title 'chore(cask): update macCurrent to 1.2.0.104' \
+  --body-file /private/tmp/maccurrent-1.2.0.104-homebrew-pr.md
+```
+
+Before the create command, write its body file with the public manifest/artifact
+links, trusted release source and producing-run evidence, exact SHA-256, and the
+observed cask checks/native qualification status. If that version's PR already
+exists, update it instead of opening another. Keep it draft until exact-source
+checks and the required native lifecycle proof pass. The preparation source is
+[tap PR #3](https://github.com/conduit-technologies/homebrew-tap/pull/3); its merge
+and a later .104 version PR remain distinct delivery steps.
+
+After official catalog acceptance, use the Sparkle livecheck with Homebrew's
+normal [autobump process](https://docs.brew.sh/Autobump) for later releases. Check
+existing bump PRs and the official API before manually submitting a missing
+update. Homebrew maintainer review/publication remains separate from our desktop
+release. Retry a Homebrew metadata failure independently; it does not restart
+desktop publication.
 
 ## Stage the official submission
 
@@ -81,6 +107,7 @@ operator-run locally before opening a draft PR:
 PYTHONDONTWRITEBYTECODE=1 python3 scripts/test-update-maccurrent-cask.py
 PYTHONDONTWRITEBYTECODE=1 python3 scripts/test-prepare-homebrew-submission.py
 PYTHONDONTWRITEBYTECODE=1 python3 scripts/test-workflow-policy.py
+PYTHONDONTWRITEBYTECODE=1 python3 scripts/test-distribution-guards.py
 ruby -c Casks/maccurrent.rb
 actionlint -color .github/workflows/maccurrent-cask-pilot.yml
 ```
@@ -88,7 +115,12 @@ actionlint -color .github/workflows/maccurrent-cask-pilot.yml
 The only workflow compute is explicit manual native hosted Intel qualification:
 supply the exact `approved_sha`, public `target_version`, and `native_intel=true`.
 The first job checks the SHA before checkout and runs these static checks before
-installation. `qualify_distribution=true` adds real Brew/Sparkle/adoption phases
+installation. After tapping/trusting the reviewed source, it compares interpreted
+`brew info --cask --json=v2` identity/version/URL/SHA-256 with the downloaded
+version-specific published manifest; comments or unused recipe literals cannot
+satisfy that authority check. The cross-version helper repeats this interpreted
+check after each disposable recipe selection. `qualify_distribution=true` adds
+real Brew/Sparkle/adoption phases
 and depends on successful native validation, with explicit `older_version`
 (default 1.2.0.68) and required target. Xcode is selected from
 `/Applications/Xcode.app`. The explicit disposable native job checks for
@@ -101,8 +133,32 @@ unvalidated until the operator records actual checks and native proof.
 On isolated native Apple Silicon and Intel environments, qualify Brew .68-to-.104
 and Sparkle .74-to-.104. The current helper uses one baseline for every route, so
 run the complete matrix twice with separate output directories and retain both
-results. After building the pinned Sparkle tool and preferences helper as the
-workflow does, use these exact version arguments on each native host:
+results. Build the Sparkle tool for the native host; do not copy the Intel
+workflow's destination/ARCHS values onto Apple Silicon. In the approved isolated
+Apple Silicon QA environment, from a native arm64 shell/Python, use:
+
+```sh
+export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
+ARM_QA_ROOT="$(mktemp -d /private/tmp/maccurrent-homebrew-arm-tools-XXXXXX)"
+git clone --depth 1 --branch 2.9.6 https://github.com/sparkle-project/Sparkle.git "$ARM_QA_ROOT/sparkle-source"
+test "$(git -C "$ARM_QA_ROOT/sparkle-source" rev-parse HEAD)" = ac2def288cbff5cfc7df3ffef6abdf45b72bcb0a
+xcodebuild build -project "$ARM_QA_ROOT/sparkle-source/Sparkle.xcodeproj" \
+  -scheme sparkle-cli -configuration Release -destination 'platform=macOS,arch=arm64' \
+  -jobs 2 -derivedDataPath "$ARM_QA_ROOT/sparkle-build" CODE_SIGNING_ALLOWED=NO \
+  MACOSX_DEPLOYMENT_TARGET=15.0 ONLY_ACTIVE_ARCH=YES ARCHS=arm64
+xcrun swiftc -target arm64-apple-macosx15.0 scripts/qualification/sparkle-preferences.swift \
+  -o "$ARM_QA_ROOT/sparkle-preferences"
+SPARKLE_TOOL="$ARM_QA_ROOT/sparkle-build/Build/Products/Release/sparkle.app/Contents/MacOS/sparkle"
+PREFERENCES_HELPER="$ARM_QA_ROOT/sparkle-preferences"
+```
+
+Hosted native Intel retains `-destination 'platform=macOS,arch=x86_64'` and
+`ARCHS=x86_64` in the workflow. The shared qualification helper rejects a Rosetta
+process, verifies that the selected Sparkle executable contains the host's native
+slice, and launches it through `/usr/bin/arch -arm64` or `-x86_64` before any
+native Sparkle phase can pass. Its retained evidence records that tool check;
+a native artifact slice inspection by itself is not native execution proof.
+Then use these exact version arguments with each host's native-built tool:
 
 ```sh
 python3 scripts/qualification/qualify-distribution.py \

@@ -71,13 +71,9 @@ jobs:
           python3 scripts/test-update-maccurrent-cask.py
           python3 scripts/test-prepare-homebrew-submission.py
           python3 scripts/test-workflow-policy.py
+          python3 scripts/test-distribution-guards.py
           ruby -c Casks/maccurrent.rb
           actionlint -color .github/workflows/maccurrent-cask-pilot.yml
-          python3 - <<'PYTHON'
-          import os, re
-          from pathlib import Path
-          assert re.search(r'^  version "' + re.escape(os.environ['TARGET_VERSION']) + r'"$', Path('Casks/maccurrent.rb').read_text(), re.M), 'Cask must match the explicit public target'
-          PYTHON
       - name: Require native Intel macOS 15
         run: |
           test "$(uname -m)" = x86_64
@@ -91,6 +87,13 @@ jobs:
           export XDG_CONFIG_HOME="$RUNNER_TEMP/private-homebrew-config"
           brew tap conduit-technologies/tap "$GITHUB_WORKSPACE"
           brew trust --cask conduit-technologies/tap/maccurrent
+          curl --fail --silent --show-error --location --proto '=https' --max-time 45 --max-filesize 262144 \
+            "https://downloads.maccurrent.com/releases/direct/$TARGET_VERSION/latest.json" \
+            --output "$RUNNER_TEMP/cask-release.json"
+          brew info --cask --json=v2 conduit-technologies/tap/maccurrent > "$RUNNER_TEMP/cask-metadata.json"
+          python3 scripts/qualification/distribution-guards.py \
+            --metadata "$RUNNER_TEMP/cask-metadata.json" --manifest "$RUNNER_TEMP/cask-release.json" \
+            --expected-version "$TARGET_VERSION"
           brew style --cask conduit-technologies/tap/maccurrent
           brew audit --cask --online conduit-technologies/tap/maccurrent
           appdir="$RUNNER_TEMP/cask-apps"
@@ -111,6 +114,8 @@ jobs:
           path: |
             ${{ runner.temp }}/cask-lifecycle.log
             ${{ runner.temp }}/cask-lifecycle-exit.txt
+            ${{ runner.temp }}/cask-release.json
+            ${{ runner.temp }}/cask-metadata.json
           retention-days: 7
 
   distribution:

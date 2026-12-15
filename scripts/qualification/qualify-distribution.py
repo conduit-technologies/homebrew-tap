@@ -4,7 +4,11 @@ The regular macCurrent application must be stopped before starting. This runner
 never launches either release into the customer's database. The native Sparkle
 CLI installs into an isolated app directory; its SU/SPU preferences are restored.
 """
-import argparse, hashlib, json, os, pathlib, platform, plistlib, re, shutil, subprocess, time
+import argparse, hashlib, importlib.util, json, os, pathlib, platform, plistlib, re, shutil, subprocess, time
+
+spec = importlib.util.spec_from_file_location("distribution_guards", pathlib.Path(__file__).with_name("distribution-guards.py"))
+guards = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(guards)
 
 parser = argparse.ArgumentParser()
 parser.add_argument('--brew', required=True)
@@ -43,12 +47,10 @@ def manifest(version):
     if not re.fullmatch(r'\d+(?:\.\d+){2,3}', version): raise ValueError('Invalid release version')
     destination=root/(version+'.json')
     run(['/usr/bin/curl','--fail','--silent','--show-error','--location','--proto','=https',
+         '--max-time','45','--max-filesize','262144',
          f'https://downloads.maccurrent.com/releases/direct/{version}/latest.json','-o',destination])
     data=json.loads(destination.read_text())
-    assert data['version']==version and data['channel']=='direct'
-    artifact=data['artifacts']['dmg']
-    assert artifact['url']==f'https://downloads.maccurrent.com/releases/direct/{version}/macCurrent-{version}.dmg'
-    assert re.fullmatch('[a-f0-9]{64}',artifact['sha256'])
+    guards.updater.validate_manifest(data, version)
     return data
 
 def identity(expected):
@@ -69,6 +71,8 @@ def record(name, version):
     evidence['phases'].append({'name':name,'result':'passed',**identity(version)})
     (root/'evidence.json').write_text(json.dumps(evidence,indent=2)+'\n')
 
+native_tool=guards.verify_native_sparkle(platform.machine(), args.sparkle, run)
+evidence['nativeSparkleTool']=native_tool
 processes=run(['/bin/ps','-axo','comm']).stdout.splitlines()
 for process in processes:
     process=process.strip()
@@ -79,15 +83,20 @@ for process in processes:
 repo=pathlib.Path(brew('--repo','conduit-technologies/tap').stdout.strip())
 recipe=repo/'Casks/maccurrent.rb'; original=recipe.read_text()
 brew('trust','--cask',token)
-assert not json.loads(brew('info','--json=v2','--cask',token).stdout)['casks'][0].get('installed'), 'Use a prefix without an installed macCurrent cask'
 older=manifest(args.older_version); target=manifest(args.target_version)
-assert re.search(r'  version "'+re.escape(args.target_version)+'"',original)
-assert target['artifacts']['dmg']['sha256'] in original
+
+def interpreted_metadata(data):
+    return guards.validate_cask_metadata(json.loads(brew('info','--cask','--json=v2',token).stdout), data, data['version'])
+
+assert not interpreted_metadata(target).get('installed'), 'Use a prefix without an installed macCurrent cask'
 
 def select(data):
-    text=re.sub(r'^  version "[^"]+"$', '  version "'+data['version']+'"',original,flags=re.M)
-    text=re.sub(r'^  sha256 "[^"]+"$', '  sha256 "'+data['artifacts']['dmg']['sha256']+'"',text,flags=re.M)
+    text, versions=re.subn(r'^  version "[^"]+"$', '  version "'+data['version']+'"',original,flags=re.M)
+    text, checksums=re.subn(r'^  sha256 "[^"]+"$', '  sha256 "'+data['artifacts']['dmg']['sha256']+'"',text,flags=re.M)
+    if versions != 1 or checksums != 1:
+        raise ValueError('The disposable recipe must contain one literal version and checksum')
     recipe.write_text(text)
+    interpreted_metadata(data)
 
 def install(): brew('install','--cask','--appdir='+str(appdir),token)
 def uninstall(): brew('uninstall','--cask',token); assert not app.exists()
@@ -103,7 +112,7 @@ try:
     # Real Sparkle feed, download, EdDSA/publisher verification and replacement.
     select(older); install(); identity(args.older_version)
     run([args.preferences_helper,'save',backup]); saved=True
-    run([args.sparkle,app,'--check-immediately','--grant-automatic-checks','--verbose'],timeout=900)
+    run([*native_tool['command'],app,'--check-immediately','--grant-automatic-checks','--verbose'],timeout=900)
     for _ in range(60):
         if plistlib.loads((app/'Contents/Info.plist').read_bytes())['CFBundleShortVersionString']==args.target_version: break
         time.sleep(1)
